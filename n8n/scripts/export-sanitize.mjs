@@ -4,8 +4,26 @@
  * Pulls live KlerkPH workflows from n8n REST API, strips instance/credential IDs
  * and secrets, and writes clean Git-safe JSON back to n8n/workflows/.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
+function loadInfraEnvFallback() {
+  const envPath = resolve('infra/.env');
+  if (!existsSync(envPath)) return;
+  for (const rawLine of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (!process.env[key] && val) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadInfraEnvFallback();
 
 const apiUrl = (process.env.N8N_API_URL || 'http://127.0.0.1:5678').replace(/\/$/, '');
 const apiKey = process.env.N8N_API_KEY || '';

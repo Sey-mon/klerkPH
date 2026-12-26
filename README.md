@@ -217,6 +217,7 @@ npm run e2e:run
   * [ADR-004: Philippine SPI Redaction, HMAC Webhook Trust & RLS Governance](./docs/adrs/ADR-004-ph-spi-redaction-and-webhook-security.md)
   * [ADR-005: Idempotency, Database-Enforced FSM & Dead-Letter Queue Replay](./docs/adrs/ADR-005-idempotency-fsm-and-dlq-recovery.md)
   * [ADR-006: Native Philippine Regulatory Compliance Architecture (RA 10173, RA 11976, RA 11232, RA 8792)](./docs/adrs/ADR-006-philippine-regulatory-compliance.md)
-* **Runbooks:** [Google Cloud Setup](./docs/runbooks/google-cloud-oauth-setup.md) · [Supabase Cloud Setup](./docs/runbooks/supabase-cloud-setup.md) · [90-Second Demo Script](./docs/runbooks/portfolio-demo-script.md)
-#   k l e r k P H  
+* **Runbooks:** [Environment Setup Guide](./docs/runbooks/env-setup-guide.md) · [Google Cloud Setup](./docs/runbooks/google-cloud-oauth-setup.md) · [Supabase Cloud Setup](./docs/runbooks/supabase-cloud-setup.md) · [90-Second Demo Script](./docs/runbooks/portfolio-demo-script.md)
+#   k l e r k P H 
+ 
  

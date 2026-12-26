@@ -74,3 +74,21 @@ desktop.ini
 .idea/
 *.swp
 *.swo
+
+# --- AI Agent Context, Rules & Skill Files (Keep Local Only) ---
+.agents/
+.claude/
+.gemini/
+.cursor/
+.aider-desk/
+skills/
+skills-lock.json
+**/SKILL.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+PROJECT.md
+DESIGN.md
+.cursorrules
+.windsurfrules
+.github/copilot-instructions.md

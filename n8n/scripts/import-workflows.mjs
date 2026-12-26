@@ -4,14 +4,38 @@
  * Imports WF-01..WF-09 into your running n8n instance via REST API.
  * Requires N8N_API_URL (default http://127.0.0.1:5678) and N8N_API_KEY in env.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
+function loadInfraEnvFallback() {
+  const envPath = resolve('infra/.env');
+  if (!existsSync(envPath)) return;
+  for (const rawLine of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (!process.env[key] && val) {
+      process.env[key] = val;
+    }
+  }
+}
+
+loadInfraEnvFallback();
 
 const apiUrl = (process.env.N8N_API_URL || 'http://127.0.0.1:5678').replace(/\/$/, '');
 const apiKey = process.env.N8N_API_KEY || '';
 
 if (!apiKey) {
-  console.error('Missing N8N_API_KEY. Create one in n8n UI -> Settings -> n8n API and set N8N_API_KEY.');
+  console.error(
+    'Missing N8N_API_KEY.\n' +
+    '1. Start Docker stack: npm run infra:up\n' +
+    '2. Open http://localhost:5678 and complete local n8n owner setup\n' +
+    '3. Go to Settings (bottom-left avatar) -> n8n API -> Create an API key\n' +
+    '4. Paste it as N8N_API_KEY=<your-key> inside infra/.env, then re-run: npm run workflows:import'
+  );
   process.exit(1);
 }
 

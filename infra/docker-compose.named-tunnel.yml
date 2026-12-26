@@ -1,0 +1,12 @@
+# ==============================================================================
+# KlerkPH — Named Production Cloudflare Tunnel Override
+# Usage:
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.named-tunnel.yml up -d
+# Requires CLOUDFLARE_TUNNEL_TOKEN to be set in infra/.env.
+# ==============================================================================
+services:
+  cloudflared:
+    env_file:
+      - path: .env
+        required: true
+    command: ["tunnel", "--no-autoupdate", "run", "--token", "${CLOUDFLARE_TUNNEL_TOKEN}"]
