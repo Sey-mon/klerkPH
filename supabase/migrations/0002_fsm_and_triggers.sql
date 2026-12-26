@@ -4,12 +4,15 @@
 
 -- --- 1. Automatic updated_at Timestamp Trigger ---
 CREATE OR REPLACE FUNCTION trigger_set_updated_at()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
   NEW.updated_at := NOW();
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_ops_users_updated_at
   BEFORE UPDATE ON ops_users FOR EACH ROW EXECUTE FUNCTION trigger_set_updated_at();
@@ -25,7 +28,10 @@ CREATE TRIGGER trg_case_documents_updated_at
 
 -- --- 2. Database-Enforced Onboarding Case Finite State Machine (ADR-005) ---
 CREATE OR REPLACE FUNCTION enforce_case_state_transition()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 DECLARE
   allowed BOOLEAN := FALSE;
 BEGIN
@@ -56,7 +62,7 @@ BEGIN
   NEW.version := OLD.version + 1;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_onboarding_cases_fsm
   BEFORE UPDATE OF status ON onboarding_cases
@@ -65,12 +71,15 @@ CREATE TRIGGER trg_onboarding_cases_fsm
 
 -- --- 3. Immutable Append-Only Audit Ledger (RA 10173 / RA 8792) ---
 CREATE OR REPLACE FUNCTION prevent_audit_mutation()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
   RAISE EXCEPTION 'audit_events is strictly append-only; UPDATE and DELETE are forbidden under KlerkPH compliance policy.'
     USING ERRCODE = 'insufficient_privilege';
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_audit_events_immutable
   BEFORE UPDATE OR DELETE ON audit_events
@@ -81,7 +90,10 @@ CREATE TRIGGER trg_audit_events_immutable
 -- Consent history may NEVER be deleted or altered retroactively; withdrawal
 -- stamps `withdrawn_at` while keeping original grant evidence intact.
 CREATE OR REPLACE FUNCTION protect_consent_evidence()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'consent_records cannot be deleted; record withdrawal instead (NPC Circular 2023-04).'
@@ -99,7 +111,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_consent_records_protect
   BEFORE UPDATE OR DELETE ON consent_records
@@ -108,13 +120,18 @@ CREATE TRIGGER trg_consent_records_protect
 
 -- --- 5. Helper: Check Active AI Processing Consent (RA 10173 Gate) ---
 CREATE OR REPLACE FUNCTION has_active_ai_consent(p_case_id UUID)
-RETURNS BOOLEAN AS $$
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
   latest_rec RECORD;
 BEGIN
   SELECT granted, withdrawn_at
   INTO latest_rec
-  FROM consent_records
+  FROM public.consent_records
   WHERE case_id = p_case_id
     AND consent_type = 'ai_multimodal_processing'
   ORDER BY recorded_at DESC
@@ -126,19 +143,26 @@ BEGIN
 
   RETURN latest_rec.granted IS TRUE AND latest_rec.withdrawn_at IS NULL;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$;
+
+REVOKE ALL ON FUNCTION public.has_active_ai_consent(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.has_active_ai_consent(UUID) TO service_role;
 
 -- --- 6. Automatic Case Completeness Recalculation ---
 CREATE OR REPLACE FUNCTION recalculate_case_completeness(p_case_id UUID)
-RETURNS SMALLINT AS $$
+RETURNS SMALLINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
-  req_types doc_type[];
+  req_types public.doc_type[];
   total_req INT;
   approved_req INT;
   score SMALLINT;
 BEGIN
   SELECT required_doc_types INTO req_types
-  FROM onboarding_cases
+  FROM public.onboarding_cases
   WHERE id = p_case_id;
 
   IF req_types IS NULL OR array_length(req_types, 1) IS NULL THEN
@@ -146,7 +170,7 @@ BEGIN
   ELSE
     total_req := array_length(req_types, 1);
     SELECT COUNT(DISTINCT doc_type) INTO approved_req
-    FROM case_documents
+    FROM public.case_documents
     WHERE case_id = p_case_id
       AND doc_type = ANY(req_types)
       AND status = 'APPROVED';
@@ -154,21 +178,27 @@ BEGIN
     score := LEAST(100, ROUND((approved_req::NUMERIC / total_req::NUMERIC) * 100))::SMALLINT;
   END IF;
 
-  UPDATE onboarding_cases
+  UPDATE public.onboarding_cases
   SET completeness_score = score
   WHERE id = p_case_id;
 
   RETURN score;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
+
+REVOKE ALL ON FUNCTION public.recalculate_case_completeness(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.recalculate_case_completeness(UUID) TO service_role;
 
 CREATE OR REPLACE FUNCTION trg_recalc_case_completeness_fn()
-RETURNS TRIGGER AS $$
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
-  PERFORM recalculate_case_completeness(NEW.case_id);
+  PERFORM public.recalculate_case_completeness(NEW.case_id);
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
 CREATE TRIGGER trg_case_documents_completeness
   AFTER INSERT OR UPDATE OF status ON case_documents

@@ -51,7 +51,7 @@ VALUES
     '22222222-2222-4222-8222-222222222201',
     '11111111-1111-4111-8111-111111111101',
     'INTAKE_IN_PROGRESS',
-    encode(digest('klerkph_demo_maharlika_2026', 'sha256'), 'hex'),
+    encode(extensions.digest('klerkph_demo_maharlika_2026', 'sha256'), 'hex'),
     'Maria Clara Santos',
     'maria.santos@maharlikacloud.example.ph',
     'Maria Clara Santos',
@@ -66,7 +66,7 @@ VALUES
     '22222222-2222-4222-8222-222222222202',
     '11111111-1111-4111-8111-111111111102',
     'HITL_REVIEW',
-    encode(digest('klerkph_demo_makati_fintech_2026', 'sha256'), 'hex'),
+    encode(extensions.digest('klerkph_demo_makati_fintech_2026', 'sha256'), 'hex'),
     'Rafael Mendoza',
     'rafael.mendoza@makatifintech.example.ph',
     'Rafael Mendoza',
@@ -91,7 +91,7 @@ VALUES
     TRUE,
     'Maria Clara Santos',
     'maria.santos@maharlikacloud.example.ph',
-    encode(digest('demo-ip-1', 'sha256'), 'hex'),
+    encode(extensions.digest('demo-ip-1', 'sha256'), 'hex'),
     'KlerkPH Seed Script'
   ),
   (
@@ -101,7 +101,7 @@ VALUES
     TRUE,
     'Maria Clara Santos',
     'maria.santos@maharlikacloud.example.ph',
-    encode(digest('demo-ip-1', 'sha256'), 'hex'),
+    encode(extensions.digest('demo-ip-1', 'sha256'), 'hex'),
     'KlerkPH Seed Script'
   ),
   (
@@ -111,7 +111,7 @@ VALUES
     TRUE,
     'Maria Clara Santos',
     'maria.santos@maharlikacloud.example.ph',
-    encode(digest('demo-ip-1', 'sha256'), 'hex'),
+    encode(extensions.digest('demo-ip-1', 'sha256'), 'hex'),
     'KlerkPH Seed Script'
   );
 

@@ -250,6 +250,8 @@ CREATE TABLE hitl_reviews (
 
 CREATE INDEX idx_hitl_reviews_status_sev ON hitl_reviews (status, severity, created_at DESC);
 CREATE INDEX idx_hitl_reviews_case ON hitl_reviews (case_id);
+CREATE INDEX idx_hitl_reviews_document ON hitl_reviews (document_id);
+CREATE INDEX idx_hitl_reviews_reviewer ON hitl_reviews (reviewer_id);
 
 -- ==============================================================================
 -- 8. audit_events (Append-Only Immutable Security & RA 10173 / RA 8792 Ledger)
