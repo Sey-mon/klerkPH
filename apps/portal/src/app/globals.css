@@ -4,20 +4,20 @@
 
 /* ============================================================================
    KlerkPH Design Tokens — Enterprise Precision (Light + Dark via color-scheme)
-   Follows modern-web-guidance `dark-mode-toggle`: `:root` defaults to
-   `light dark` and maps <meta name="color-scheme"> back into the cascade.
    ============================================================================ */
 :root {
   color-scheme: light dark;
 
-  --k-surface: light-dark(#f8fafc, #090d16);
-  --k-elevated: light-dark(#ffffff, #0f1624);
-  --k-muted: light-dark(#f1f5f9, #151e30);
+  --k-surface: light-dark(#f8fafc, #070b14);
+  --k-elevated: light-dark(#ffffff, #0e1525);
+  --k-muted: light-dark(#f1f5f9, #141d31);
   --k-ink: light-dark(#0f172a, #f8fafc);
   --k-subtle: light-dark(#475569, #94a3b8);
-  --k-border: light-dark(#e2e8f0, #1f2b42);
+  --k-border: light-dark(#e2e8f0, #1e2a42);
   --k-brand: #2563eb;
   --k-brand-hover: #1d4ed8;
+  --k-brand-glow: light-dark(rgba(37, 99, 235, 0.08), rgba(37, 99, 235, 0.16));
+  --k-grid-dot: light-dark(rgba(15, 23, 42, 0.07), rgba(148, 163, 184, 0.09));
   --k-danger-bg: light-dark(#fef2f2, #2b1215);
   --k-danger-border: light-dark(#dc2626, #f87171);
   --k-success-border: light-dark(#16a34a, #4ade80);
@@ -37,6 +37,14 @@ body {
   color: var(--k-ink);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body {
+    scroll-behavior: auto;
+  }
 }
 
 /* Visible accessible focus indicator */
@@ -45,34 +53,261 @@ body {
   outline-offset: 2px;
 }
 
+/* Subtle architectural hero surface (zero neon bloat) */
+.klerk-hero-grid {
+  background-image:
+    radial-gradient(60% 55% at 50% 0%, var(--k-brand-glow) 0%, transparent 100%),
+    radial-gradient(var(--k-grid-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+}
+
 /* ============================================================================
-   Native <dialog> Light-Dismiss Modal Styling (`light-dismiss-a-dialog`)
+   Compositor-Safe Entrance & Micro-Interaction Motion (`motion`)
+   Opt in via `@media (prefers-reduced-motion: no-preference)` so reduced-motion
+   users always land cleanly on the static final state without global 0.01ms hacks.
+   ============================================================================ */
+@keyframes klerkFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes klerkPulseRing {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+.klerk-reveal {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: klerkFadeUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation-delay: var(--stagger-delay, 0ms);
+  }
+}
+
+.klerk-card-interactive {
+  transition: border-color 180ms ease, box-shadow 200ms ease, background-color 180ms ease;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease,
+      box-shadow 200ms ease, background-color 180ms ease;
+  }
+}
+
+.klerk-card-interactive:hover {
+  border-color: color-mix(in srgb, var(--k-brand) 40%, var(--k-border));
+  box-shadow: 0 10px 28px -14px rgba(15, 23, 42, 0.16);
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(-2px);
+  }
+}
+
+.klerk-live-ring {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: klerkPulseRing 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+}
+
+/* ============================================================================
+   Native <dialog> Top-Layer Entry & Exit Animation (`animate-to-from-top-layer`)
+   Uses `@starting-style`, `overlay`, separate `transition-behavior: allow-discrete`,
+   and `[data-closing]` fallback for Firefox/Safari.
    ============================================================================ */
 dialog.klerk-dialog {
   background-color: var(--k-elevated);
   color: var(--k-ink);
   border: 1px solid var(--k-border);
-  border-radius: 0.75rem;
+  border-radius: 1rem;
   padding: 0;
-  max-width: min(36rem, calc(100vw - 2rem));
+  max-width: min(38rem, calc(100vw - 2rem));
   width: 100%;
-  box-shadow: 0 24px 48px -12px rgba(2, 6, 23, 0.35);
+  box-shadow: 0 28px 60px -16px rgba(2, 6, 23, 0.42);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(8px) scale(0.97);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0.1s;
+  }
 }
 
 dialog.klerk-dialog::backdrop {
-  background-color: rgba(2, 6, 23, 0.58);
+  background-color: rgba(2, 6, 23, 0);
+  backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0.1s;
+  }
+}
+
+dialog.klerk-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(8px) scale(0.97);
+    }
+  }
+}
+
+dialog.klerk-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: rgba(2, 6, 23, 0.56);
   backdrop-filter: blur(4px);
+
+  @starting-style {
+    background-color: rgba(2, 6, 23, 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* ============================================================================
+   Animated Native <details> Accordion (`accordion`)
+   Marker placed right before label; smooth intrinsic block-size transition.
+   ============================================================================ */
+details.klerk-accordion {
+  border: 1px solid var(--k-border);
+  border-radius: 0.875rem;
+  background-color: var(--k-elevated);
+  overflow: clip;
+}
+
+details.klerk-accordion > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.9rem 1.1rem;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--k-ink);
+  transition: background-color 150ms ease;
+}
+
+details.klerk-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.klerk-accordion > summary:hover {
+  background-color: var(--k-muted);
+}
+
+details.klerk-accordion > summary::before {
+  content: "";
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  flex-shrink: 0;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: rotate(-45deg);
+  margin-inline-end: 0.15rem;
+  opacity: 0.7;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+details.klerk-accordion[open] > summary::before {
+  transform: rotate(45deg);
+  opacity: 1;
+}
+
+details.klerk-accordion::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.klerk-accordion:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.klerk-accordion::details-content {
+    transition: block-size 0.26s ease-in-out, content-visibility 0.26s ease-in-out, display 0.26s ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* ============================================================================
+   Accessible Copy Button Bubble (`copy-button`)
+   Shown/hidden strictly via `opacity` (never display:none) so role="status" announces.
+   ============================================================================ */
+.klerk-copy-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.klerk-copy-btn {
+  min-inline-size: 28px;
+  min-block-size: 28px;
+}
+
+.klerk-copy-tip {
+  position: absolute;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: 0.375rem;
+  background-color: var(--k-ink);
+  color: var(--k-elevated);
+  padding: 0.15rem 0.45rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  z-index: 20;
+  transition: opacity 150ms ease;
+}
+
+.klerk-copy-btn[data-copied] + .klerk-copy-tip,
+.klerk-copy-btn[data-failed] + .klerk-copy-tip {
+  opacity: 1;
 }
 
 /* ============================================================================
    Post-Interaction Form Validation (`validate-input-after-interaction`)
-   Errors stay hidden until interaction/blur; hints sit above inputs.
    ============================================================================ */
 .klerk-field-error {
   display: none;
   color: var(--k-danger-border);
   font-size: 0.8125rem;
-  margin-top: 0.25rem;
+  margin-top: 0.3rem;
+}
+
+.klerk-input {
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
 .klerk-input:is(:user-invalid, .user-invalid-fallback) {
@@ -90,14 +325,13 @@ dialog.klerk-dialog::backdrop {
 
 /* ============================================================================
    Container-Query Responsive Table (`responsive-table`)
-   Sticky headers on wide containers; stacked card layout below 640px.
    ============================================================================ */
 .klerk-table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
   container-type: inline-size;
   border: 1px solid var(--k-border);
-  border-radius: 0.75rem;
+  border-radius: 0.875rem;
   background-color: var(--k-elevated);
 }
 
@@ -117,10 +351,19 @@ dialog.klerk-dialog::backdrop {
 
 .klerk-table th,
 .klerk-table td {
-  padding: 0.75rem 1rem;
+  padding: 0.875rem 1.125rem;
   text-align: left;
   border-bottom: 1px solid var(--k-border);
   vertical-align: middle;
+}
+
+.klerk-table tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.klerk-table tbody tr:hover td,
+.klerk-table tbody tr:hover th {
+  background-color: color-mix(in srgb, var(--k-muted) 55%, transparent);
 }
 
 .klerk-table tbody th {
@@ -186,15 +429,4 @@ dialog.klerk-dialog::backdrop {
   padding: 0 !important;
   border: 0 !important;
   white-space: nowrap !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
 }
