@@ -1,0 +1,165 @@
+{
+  "name": "WF-06 HITL Approval & Revision Coordinator",
+  "nodes": [
+    {
+      "id": "wf06-sub-trigger",
+      "name": "Sub-Workflow Trigger: Open HITL Review",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [220, 180],
+      "parameters": {}
+    },
+    {
+      "id": "wf06-create-hitl",
+      "name": "Supabase: Create Open HITL Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/hitl_reviews",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ case_id: $json.caseId, document_id: $json.documentId, reason_codes: ($json.compliance?.flags || []).map((f) => f.code), severity: $json.compliance?.highestSeverity || 'medium', status: 'OPEN' }) }}"
+      }
+    },
+    {
+      "id": "wf06-alert-ops",
+      "name": "Execute Sub-Workflow: WF-08 Pluggable Ops Notifier",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [760, 180],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-08 Pluggable Ops Notifier" }
+      }
+    },
+    {
+      "id": "wf06-resolve-webhook",
+      "name": "Webhook: Resolve HITL Decision",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 440],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/hitl/resolve",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wf06-hmac",
+      "name": "Verify HMAC Signature (Ops Console)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 440],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = Object.fromEntries(Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {});\nconst ts = Number(headers['x-klerkph-timestamp']);\nconst sig = headers['x-klerkph-signature'] || '';\nconst secret = $env.KLERKPH_HMAC_SECRET || '';\nif (!secret || !Number.isInteger(ts) || Math.abs(Math.floor(Date.now()/1000) - ts) > 300) {\n  throw new Error('Unauthorized HMAC timestamp');\n}\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Unauthorized HMAC signature');\n}\nreturn [{ json: { ...(item.json.body || JSON.parse(rawBody)), correlationId: headers['x-klerkph-correlation-id'] || crypto.randomUUID() } }];"
+      }
+    },
+    {
+      "id": "wf06-update-hitl",
+      "name": "Supabase: Update HITL & Document Decision",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 440],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/hitl_reviews?id=eq.{{ $json.reviewId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: $json.decision, reviewer_id: $json.reviewerId, decision_notes: $json.decisionNotes, resolved_at: new Date().toISOString() }) }}"
+      }
+    },
+    {
+      "id": "wf06-if-revision",
+      "name": "IF: Revision Requested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1000, 440],
+      "parameters": {
+        "conditions": {
+          "string": [{ "value1": "={{ $('Verify HMAC Signature (Ops Console)').first().json.decision }}", "value2": "REVISION_REQUESTED" }]
+        }
+      }
+    },
+    {
+      "id": "wf06-gmail-revision",
+      "name": "Gmail: Send Client Revision Action Notice",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1260, 360],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "KLERKPH_GMAIL_OAUTH2",
+          "name": "KlerkPH Gmail OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "sendTo": "={{ $('Verify HMAC Signature (Ops Console)').first().json.clientEmail || $env.OPS_FALLBACK_EMAIL }}",
+        "subject": "=[KlerkPH Action Required] Document Revision Requested",
+        "emailType": "html",
+        "message": "=<p>Hello,</p><p>During Philippine onboarding compliance verification, our reviewer requested an updated upload for your case:</p><blockquote>{{ $('Verify HMAC Signature (Ops Console)').first().json.decisionNotes }}</blockquote><p>Please open your KlerkPH Onboarding Portal link to upload the revised document.</p>"
+      }
+    },
+    {
+      "id": "wf06-sheets",
+      "name": "Execute Sub-Workflow: WF-07 Zero-SPI Sheets Sync",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1260, 520],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-07 Zero-SPI Google Sheets Ops Projection" }
+      }
+    },
+    {
+      "id": "wf06-respond",
+      "name": "Respond: Decision Applied",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1520, 440],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, reviewId: $('Verify HMAC Signature (Ops Console)').first().json.reviewId, decision: $('Verify HMAC Signature (Ops Console)').first().json.decision }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Sub-Workflow Trigger: Open HITL Review": { "main": [[{ "node": "Supabase: Create Open HITL Ticket", "type": "main", "index": 0 }]] },
+    "Supabase: Create Open HITL Ticket": { "main": [[{ "node": "Execute Sub-Workflow: WF-08 Pluggable Ops Notifier", "type": "main", "index": 0 }]] },
+    "Webhook: Resolve HITL Decision": { "main": [[{ "node": "Verify HMAC Signature (Ops Console)", "type": "main", "index": 0 }]] },
+    "Verify HMAC Signature (Ops Console)": { "main": [[{ "node": "Supabase: Update HITL & Document Decision", "type": "main", "index": 0 }]] },
+    "Supabase: Update HITL & Document Decision": { "main": [[{ "node": "IF: Revision Requested?", "type": "main", "index": 0 }]] },
+    "IF: Revision Requested?": {
+      "main": [
+        [{ "node": "Gmail: Send Client Revision Action Notice", "type": "main", "index": 0 }],
+        [{ "node": "Execute Sub-Workflow: WF-07 Zero-SPI Sheets Sync", "type": "main", "index": 0 }]
+      ]
+    },
+    "Gmail: Send Client Revision Action Notice": { "main": [[{ "node": "Respond: Decision Applied", "type": "main", "index": 0 }]] },
+    "Execute Sub-Workflow: WF-07 Zero-SPI Sheets Sync": { "main": [[{ "node": "Respond: Decision Applied", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "HITL" }]
+}

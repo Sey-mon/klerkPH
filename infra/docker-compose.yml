@@ -1,0 +1,193 @@
+name: klerkph-backbone
+
+networks:
+  edge-net:
+    driver: bridge
+  internal-net:
+    driver: bridge
+
+volumes:
+  n8n_postgres_data:
+  n8n_redis_data:
+  n8n_data:
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. n8n Dedicated Internal PostgreSQL (Strict Control-Plane DB)
+  #    Business records live exclusively in Supabase Cloud (see ADR-001).
+  # ----------------------------------------------------------------------------
+  n8n-postgres:
+    image: postgres:16-alpine
+    container_name: klerkph-n8n-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${N8N_DB_USER:-n8n_admin}
+      POSTGRES_PASSWORD: ${N8N_DB_PASSWORD:-change_me_local_dev_only}
+      POSTGRES_DB: ${N8N_DB_NAME:-n8n_runtime}
+      TZ: ${TZ:-Asia/Manila}
+    volumes:
+      - n8n_postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${N8N_DB_USER:-n8n_admin} -d ${N8N_DB_NAME:-n8n_runtime}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------------------------------
+  # 2. Redis Queue Broker (BullMQ for n8n Queue Mode)
+  # ----------------------------------------------------------------------------
+  n8n-redis:
+    image: redis:7-alpine
+    container_name: klerkph-n8n-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - n8n_redis_data:/data
+    networks:
+      - internal-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------------------------------
+  # 3. n8n Main (Webhook Gateway, UI, Triggers & Scheduler)
+  # ----------------------------------------------------------------------------
+  n8n-main:
+    image: docker.n8n.io/n8nio/n8n:stable
+    container_name: klerkph-n8n-main
+    restart: unless-stopped
+    depends_on:
+      n8n-postgres:
+        condition: service_healthy
+      n8n-redis:
+        condition: service_healthy
+      ai-worker:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Manila}
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: n8n-postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME:-n8n_runtime}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER:-n8n_admin}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-change_me_local_dev_only}
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: n8n-redis
+      QUEUE_BULL_REDIS_PORT: 6379
+      OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-replace_with_32_char_hex_encryption_key}
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      N8N_PAYLOAD_SIZE_MAX: 32
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 336
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      AI_WORKER_INTERNAL_URL: http://ai-worker:4001
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - edge-net
+      - internal-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  # ----------------------------------------------------------------------------
+  # 4. n8n Worker (Isolated Queue Execution Engine)
+  # ----------------------------------------------------------------------------
+  n8n-worker:
+    image: docker.n8n.io/n8nio/n8n:stable
+    container_name: klerkph-n8n-worker
+    restart: unless-stopped
+    command: worker --concurrency=5
+    depends_on:
+      n8n-main:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Manila}
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: n8n-postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME:-n8n_runtime}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER:-n8n_admin}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-change_me_local_dev_only}
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: n8n-redis
+      QUEUE_BULL_REDIS_PORT: 6379
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-replace_with_32_char_hex_encryption_key}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      AI_WORKER_INTERNAL_URL: http://ai-worker:4001
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - internal-net
+
+  # ----------------------------------------------------------------------------
+  # 5. KlerkPH Streaming Media & AI Worker Sidecar (Private Network Only)
+  #    O(1) memory streaming: Drive -> RA 8792 SHA-256 -> Gemini File API
+  # ----------------------------------------------------------------------------
+  ai-worker:
+    build:
+      context: ..
+      dockerfile: services/ai-worker/Dockerfile
+    container_name: klerkph-ai-worker
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      PORT: 4001
+      NODE_ENV: production
+      KLERKPH_HMAC_SECRET: ${KLERKPH_HMAC_SECRET:-dev_local_hmac_secret_change_me_32_chars}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_PRIMARY_MODEL: ${GEMINI_PRIMARY_MODEL:-gemini-2.5-pro}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-2.5-flash}
+    mem_limit: 512m
+    networks:
+      - internal-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4001/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ----------------------------------------------------------------------------
+  # 6. Dual-Mode Cloudflare Tunnel (Quick Tunnel or Named Production Tunnel)
+  # ----------------------------------------------------------------------------
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: klerkph-cloudflared
+    restart: unless-stopped
+    depends_on:
+      n8n-main:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CLOUDFLARE_TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+      CLOUDFLARE_TARGET_URL: http://n8n-main:5678
+    volumes:
+      - ./cloudflared/entrypoint.sh:/usr/local/bin/klerkph-tunnel.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/klerkph-tunnel.sh"]
+    networks:
+      - edge-net

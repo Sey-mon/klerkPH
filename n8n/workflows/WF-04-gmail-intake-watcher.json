@@ -1,0 +1,134 @@
+{
+  "name": "WF-04 Gmail Intake Watcher",
+  "nodes": [
+    {
+      "id": "wf04-gmail-trigger",
+      "name": "Gmail Trigger: KlerkPH/Inbound Label",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "KLERKPH_GMAIL_OAUTH2",
+          "name": "KlerkPH Gmail OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+        "filters": { "labelIds": ["={{ $env.GMAIL_INTAKE_LABEL || 'KlerkPH/Inbound' }}"] },
+        "simple": false,
+        "options": { "downloadAttachments": true }
+      }
+    },
+    {
+      "id": "wf04-parse",
+      "name": "Extract Case Code & Sender Domain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst subject = String(item.json.subject || '');\nconst from = String(item.json.from?.value?.[0]?.address || item.json.from || '');\nconst codeMatch = subject.match(/\\[(PH-\\d{4,6})\\]/i);\nconst domain = from.includes('@') ? from.split('@')[1].toLowerCase().trim() : '';\nconst binaryKeys = Object.keys(item.binary || {});\nconst oversized = binaryKeys.some((k) => (item.binary[k].fileSize || 0) > 25 * 1024 * 1024);\nreturn [{ json: { gmailMessageId: item.json.id, subject, fromEmail: from, clientCode: codeMatch ? codeMatch[1].toUpperCase() : null, senderDomain: domain, attachmentCount: binaryKeys.length, oversized }, binary: item.binary }];"
+      }
+    },
+    {
+      "id": "wf04-lookup-case",
+      "name": "Supabase: Match Active Client Case",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/organizations?or=(client_code.eq.{{ $json.clientCode || 'NONE' }},primary_domain.eq.{{ $json.senderDomain }})&select=id,client_code,legal_name,onboarding_cases(id,status,drive_folders)",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf04-if-matched",
+      "name": "IF: Matched Case & Valid Size (<25 MB)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1000, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            { "value1": "={{ Array.isArray($json) && $json.length > 0 && !$('Extract Case Code & Sender Domain').first().json.oversized }}", "value2": true }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf04-upload-drive",
+      "name": "Drive: Upload Email Attachment to Dropzone",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1260, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DRIVE_OAUTH2",
+          "name": "KlerkPH Google Drive OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "inputDataFieldName": "attachment_0",
+        "driveId": { "__rl": true, "mode": "list", "value": "My Drive" },
+        "folderId": { "__rl": true, "mode": "id", "value": "={{ $json[0].onboarding_cases[0].drive_folders.UPLOAD_DROPZONE }}" }
+      }
+    },
+    {
+      "id": "wf04-call-wf03",
+      "name": "Execute Sub-Workflow: WF-03 Ingestion Gateway",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1520, 200],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-03 Unified Document Ingestion Gateway" },
+        "options": { "waitForSubWorkflow": false }
+      }
+    },
+    {
+      "id": "wf04-bounce-reply",
+      "name": "Gmail: Reply With Direct-to-Drive Portal Guidance",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1260, 420],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "KLERKPH_GMAIL_OAUTH2",
+          "name": "KlerkPH Gmail OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "sendTo": "={{ $('Extract Case Code & Sender Domain').first().json.fromEmail }}",
+        "subject": "=Re: {{ $('Extract Case Code & Sender Domain').first().json.subject }} — Please Upload via KlerkPH Portal",
+        "emailType": "html",
+        "message": "<p>Thank you for sending your onboarding files.</p><p>We could not automatically ingest this email because either your reference code (e.g., <code>[PH-1001]</code>) was not matched or an attachment exceeded 25 MB. For large media, brand kits (up to 2 GB), or confidential BIR/SEC documents under RA 10173, please upload directly through your secure KlerkPH Portal link.</p>"
+      }
+    }
+  ],
+  "connections": {
+    "Gmail Trigger: KlerkPH/Inbound Label": { "main": [[{ "node": "Extract Case Code & Sender Domain", "type": "main", "index": 0 }]] },
+    "Extract Case Code & Sender Domain": { "main": [[{ "node": "Supabase: Match Active Client Case", "type": "main", "index": 0 }]] },
+    "Supabase: Match Active Client Case": { "main": [[{ "node": "IF: Matched Case & Valid Size (<25 MB)?", "type": "main", "index": 0 }]] },
+    "IF: Matched Case & Valid Size (<25 MB)?": {
+      "main": [
+        [{ "node": "Drive: Upload Email Attachment to Dropzone", "type": "main", "index": 0 }],
+        [{ "node": "Gmail: Reply With Direct-to-Drive Portal Guidance", "type": "main", "index": 0 }]
+      ]
+    },
+    "Drive: Upload Email Attachment to Dropzone": { "main": [[{ "node": "Execute Sub-Workflow: WF-03 Ingestion Gateway", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Gmail" }]
+}

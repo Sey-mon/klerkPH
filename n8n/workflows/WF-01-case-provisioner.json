@@ -1,0 +1,204 @@
+{
+  "name": "WF-01 Case Provisioner & Invite Dispatcher",
+  "nodes": [
+    {
+      "id": "wf01-webhook",
+      "name": "Webhook: Provision Case",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/cases/provision",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wf01-hmac",
+      "name": "Verify KlerkPH HMAC Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = Object.fromEntries(Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {});\nconst ts = Number(headers['x-klerkph-timestamp']);\nconst sig = headers['x-klerkph-signature'] || '';\nconst secret = $env.KLERKPH_HMAC_SECRET || '';\nif (!secret || !Number.isInteger(ts) || Math.abs(Math.floor(Date.now()/1000) - ts) > 300) {\n  throw new Error('Unauthorized: missing secret or expired HMAC timestamp');\n}\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Unauthorized: invalid HMAC signature');\n}\nconst body = item.json.body || JSON.parse(rawBody);\nconst slug = body.legalName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);\nconst clientCode = body.clientCode || ('PH-' + Math.floor(1000 + Math.random() * 9000));\nconst inviteToken = crypto.randomBytes(32).toString('base64url');\nconst inviteTokenHash = crypto.createHash('sha256').update(inviteToken).digest('hex');\nreturn [{ json: { ...body, slug, clientCode, inviteToken, inviteTokenHash, correlationId: headers['x-klerkph-correlation-id'] || crypto.randomUUID(), idempotencyKey: headers['x-klerkph-idempotency-key'] || `provision:${slug}` } }];"
+      }
+    },
+    {
+      "id": "wf01-drive-root",
+      "name": "Drive: Create Client Root Folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [720, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DRIVE_OAUTH2",
+          "name": "KlerkPH Google Drive OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "resource": "folder",
+        "name": "={{ $json.clientCode }}_{{ $json.slug }}",
+        "driveId": { "__rl": true, "mode": "list", "value": "My Drive" },
+        "folderId": { "__rl": true, "mode": "id", "value": "={{ $env.GOOGLE_DRIVE_ROOT_FOLDER_ID }}" }
+      }
+    },
+    {
+      "id": "wf01-subfolders-prep",
+      "name": "Prepare 6 Standardized PH Vault Subfolders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 300],
+      "parameters": {
+        "jsCode": "const rootFolderId = $input.first().json.id;\nconst ctx = $('Verify KlerkPH HMAC Signature').first().json;\nconst folders = [\n  { key: 'CONFIDENTIAL_BIR_SPI', name: '00_Confidential_BIR_and_SPI', ownerOnly: true },\n  { key: 'LEGAL_CONTRACTS', name: '01_Legal_and_Contracts', ownerOnly: false },\n  { key: 'BRAND_CREATIVE', name: '02_Brand_and_Creative_Assets', ownerOnly: false },\n  { key: 'KICKOFF_RECORDINGS', name: '03_Kickoff_and_Recordings', ownerOnly: false },\n  { key: 'UPLOAD_DROPZONE', name: '04_Client_Upload_Dropzone', ownerOnly: false },\n  { key: 'DELIVERABLES_ARCHIVE', name: '05_Deliverables_and_Archive', ownerOnly: false }\n];\nreturn folders.map((f) => ({ json: { ...f, rootFolderId, caseCtx: ctx } }));"
+      }
+    },
+    {
+      "id": "wf01-create-subfolders",
+      "name": "Drive: Provision Vault Subfolders",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1200, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DRIVE_OAUTH2",
+          "name": "KlerkPH Google Drive OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "resource": "folder",
+        "name": "={{ $json.name }}",
+        "driveId": { "__rl": true, "mode": "list", "value": "My Drive" },
+        "folderId": { "__rl": true, "mode": "id", "value": "={{ $json.rootFolderId }}" }
+      }
+    },
+    {
+      "id": "wf01-aggregate",
+      "name": "Aggregate Vault Folder Map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1440, 300],
+      "parameters": {
+        "jsCode": "const created = $input.all();\nconst prepped = $('Prepare 6 Standardized PH Vault Subfolders').all();\nconst ctx = $('Verify KlerkPH HMAC Signature').first().json;\nconst rootFolderId = $('Drive: Create Client Root Folder').first().json.id;\nconst driveFolders = {};\nfor (let i = 0; i < prepped.length; i++) {\n  driveFolders[prepped[i].json.key] = created[i].json.id;\n}\nconst portalUrl = `${$env.KLERKPH_PORTAL_BASE_URL || 'http://localhost:3000'}/portal/${ctx.inviteToken}`;\nreturn [{ json: { ...ctx, driveRootFolderId: rootFolderId, driveFolders, portalUrl } }];"
+      }
+    },
+    {
+      "id": "wf01-sb-org",
+      "name": "Supabase: Upsert Organization",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/organizations?on_conflict=primary_domain",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "resolution=merge-duplicates,return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ client_code: $json.clientCode, legal_name: $json.legalName, trade_name: $json.tradeName || null, slug: $json.slug, entity_type: $json.entityType, vat_status: $json.vatStatus || 'vat', primary_domain: $json.primaryDomain, is_export_client: Boolean($json.isExportClient) }) }}"
+      }
+    },
+    {
+      "id": "wf01-sb-case",
+      "name": "Supabase: Insert Onboarding Case (INVITED)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1920, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/onboarding_cases",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ organization_id: $json[0].id, assigned_am_id: $('Aggregate Vault Folder Map').first().json.assignedAmId || null, status: 'INVITED', intake_token_hash: $('Aggregate Vault Folder Map').first().json.inviteTokenHash, primary_contact_name: $('Aggregate Vault Folder Map').first().json.primaryContactName, primary_contact_email: $('Aggregate Vault Folder Map').first().json.primaryContactEmail, expected_budget_centavos: $('Aggregate Vault Folder Map').first().json.expectedBudgetCentavos, currency: $('Aggregate Vault Folder Map').first().json.currency || 'PHP', vat_inclusive_expected: Boolean($('Aggregate Vault Folder Map').first().json.vatInclusiveExpected), target_start_date: $('Aggregate Vault Folder Map').first().json.targetStartDate || null, drive_root_folder_id: $('Aggregate Vault Folder Map').first().json.driveRootFolderId, drive_folders: $('Aggregate Vault Folder Map').first().json.driveFolders }) }}"
+      }
+    },
+    {
+      "id": "wf01-gmail",
+      "name": "Gmail: Dispatch RA 10173 Welcome Invite",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2160, 220],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "KLERKPH_GMAIL_OAUTH2",
+          "name": "KlerkPH Gmail OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "sendTo": "={{ $('Aggregate Vault Folder Map').first().json.primaryContactEmail }}",
+        "subject": "=[{{ $('Aggregate Vault Folder Map').first().json.clientCode }}] Welcome to KlerkPH — Client Onboarding Portal",
+        "emailType": "html",
+        "message": "=<p>Hello {{ $('Aggregate Vault Folder Map').first().json.primaryContactName }},</p><p>Your secure KlerkPH onboarding vault for <strong>{{ $('Aggregate Vault Folder Map').first().json.legalName }}</strong> is ready.</p><p>Please review the RA 10173 Data Privacy Notice, confirm your granular consent preferences, and upload your required Philippine onboarding documents (BIR Form 2303, SEC/DTI registration, MSA/SOW, NDA/DPA, brand assets, and kickoff media):</p><p><a href=\"{{ $('Aggregate Vault Folder Map').first().json.portalUrl }}\">Open KlerkPH Onboarding Portal</a></p><p><small>Reference Code: {{ $('Aggregate Vault Folder Map').first().json.clientCode }} | All records are handled in accordance with Republic Act No. 10173 (Data Privacy Act of 2012) and RA 8792.</small></p>"
+      }
+    },
+    {
+      "id": "wf01-audit",
+      "name": "Supabase: Append Audit Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2160, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/audit_events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ case_id: $('Supabase: Insert Onboarding Case (INVITED)').first().json[0].id, correlation_id: $('Aggregate Vault Folder Map').first().json.correlationId, actor_type: 'system', actor_id: 'WF-01', event_type: 'CASE_PROVISIONED', payload_redacted: { client_code: $('Aggregate Vault Folder Map').first().json.clientCode, drive_root_folder_id: $('Aggregate Vault Folder Map').first().json.driveRootFolderId } }) }}"
+      }
+    },
+    {
+      "id": "wf01-respond",
+      "name": "Respond: Provisioned Case & Portal Link",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2420, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, caseId: $('Supabase: Insert Onboarding Case (INVITED)').first().json[0].id, clientCode: $('Aggregate Vault Folder Map').first().json.clientCode, portalUrl: $('Aggregate Vault Folder Map').first().json.portalUrl, driveRootFolderId: $('Aggregate Vault Folder Map').first().json.driveRootFolderId }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Provision Case": { "main": [[{ "node": "Verify KlerkPH HMAC Signature", "type": "main", "index": 0 }]] },
+    "Verify KlerkPH HMAC Signature": { "main": [[{ "node": "Drive: Create Client Root Folder", "type": "main", "index": 0 }]] },
+    "Drive: Create Client Root Folder": { "main": [[{ "node": "Prepare 6 Standardized PH Vault Subfolders", "type": "main", "index": 0 }]] },
+    "Prepare 6 Standardized PH Vault Subfolders": { "main": [[{ "node": "Drive: Provision Vault Subfolders", "type": "main", "index": 0 }]] },
+    "Drive: Provision Vault Subfolders": { "main": [[{ "node": "Aggregate Vault Folder Map", "type": "main", "index": 0 }]] },
+    "Aggregate Vault Folder Map": { "main": [[{ "node": "Supabase: Upsert Organization", "type": "main", "index": 0 }]] },
+    "Supabase: Upsert Organization": { "main": [[{ "node": "Supabase: Insert Onboarding Case (INVITED)", "type": "main", "index": 0 }]] },
+    "Supabase: Insert Onboarding Case (INVITED)": {
+      "main": [[
+        { "node": "Gmail: Dispatch RA 10173 Welcome Invite", "type": "main", "index": 0 },
+        { "node": "Supabase: Append Audit Event", "type": "main", "index": 0 }
+      ]]
+    },
+    "Gmail: Dispatch RA 10173 Welcome Invite": { "main": [[{ "node": "Respond: Provisioned Case & Portal Link", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Provisioning" }]
+}

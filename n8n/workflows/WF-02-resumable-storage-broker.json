@@ -1,0 +1,126 @@
+{
+  "name": "WF-02 Resumable Storage Broker",
+  "nodes": [
+    {
+      "id": "wf02-webhook",
+      "name": "Webhook: Init Resumable Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/storage/init-resumable",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wf02-hmac",
+      "name": "Verify HMAC & Allowlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = Object.fromEntries(Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {});\nconst ts = Number(headers['x-klerkph-timestamp']);\nconst sig = headers['x-klerkph-signature'] || '';\nconst secret = $env.KLERKPH_HMAC_SECRET || '';\nif (!secret || !Number.isInteger(ts) || Math.abs(Math.floor(Date.now()/1000) - ts) > 300) {\n  throw new Error('Unauthorized: invalid or expired HMAC timestamp');\n}\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Unauthorized: invalid HMAC signature');\n}\nconst body = item.json.body || JSON.parse(rawBody);\nconst maxBytes = ['BRAND_ASSETS_ZIP', 'KICKOFF_MEDIA'].includes(body.docType) ? 2147483648 : 52428800;\nif (!body.sizeBytes || body.sizeBytes > maxBytes) {\n  throw new Error(`File size ${body.sizeBytes} exceeds allowlist cap (${maxBytes})`);\n}\nreturn [{ json: { ...body, correlationId: headers['x-klerkph-correlation-id'] || crypto.randomUUID(), idempotencyKey: headers['x-klerkph-idempotency-key'] || `init:${body.caseId}:${Date.now()}` } }];"
+      }
+    },
+    {
+      "id": "wf02-get-case",
+      "name": "Supabase: Fetch Case Vault Folders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/onboarding_cases?id=eq.{{ $json.caseId }}&select=id,drive_folders,status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf02-init-drive",
+      "name": "Google Drive API: Initiate CORS-Bound Resumable Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1000, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DRIVE_OAUTH2",
+          "name": "KlerkPH Google Drive OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Origin", "value": "={{ $('Verify HMAC & Allowlist').first().json.clientOrigin }}" },
+            { "name": "X-Upload-Content-Type", "value": "={{ $('Verify HMAC & Allowlist').first().json.mimeType }}" },
+            { "name": "X-Upload-Content-Length", "value": "={{ String($('Verify HMAC & Allowlist').first().json.sizeBytes) }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Verify HMAC & Allowlist').first().json.originalFilename, parents: [$json[0].drive_folders.UPLOAD_DROPZONE] }) }}",
+        "options": {
+          "response": { "response": { "fullResponse": true } }
+        }
+      }
+    },
+    {
+      "id": "wf02-insert-doc",
+      "name": "Supabase: Insert PENDING_UPLOAD Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1260, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/case_documents",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ case_id: $('Verify HMAC & Allowlist').first().json.caseId, idempotency_key: $('Verify HMAC & Allowlist').first().json.idempotencyKey, doc_type: $('Verify HMAC & Allowlist').first().json.docType, source_channel: 'portal', original_filename: $('Verify HMAC & Allowlist').first().json.originalFilename, mime_type: $('Verify HMAC & Allowlist').first().json.mimeType, size_bytes: $('Verify HMAC & Allowlist').first().json.sizeBytes, is_confidential_spi: ['BIR_2303_COR', 'SEC_DTI_KYB'].includes($('Verify HMAC & Allowlist').first().json.docType), status: 'PENDING_UPLOAD' }) }}"
+      }
+    },
+    {
+      "id": "wf02-respond",
+      "name": "Respond: Single-File Session URI",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1520, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, documentId: $json[0].id, sessionUri: $('Google Drive API: Initiate CORS-Bound Resumable Session').first().json.headers.location }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Init Resumable Upload": { "main": [[{ "node": "Verify HMAC & Allowlist", "type": "main", "index": 0 }]] },
+    "Verify HMAC & Allowlist": { "main": [[{ "node": "Supabase: Fetch Case Vault Folders", "type": "main", "index": 0 }]] },
+    "Supabase: Fetch Case Vault Folders": { "main": [[{ "node": "Google Drive API: Initiate CORS-Bound Resumable Session", "type": "main", "index": 0 }]] },
+    "Google Drive API: Initiate CORS-Bound Resumable Session": { "main": [[{ "node": "Supabase: Insert PENDING_UPLOAD Document", "type": "main", "index": 0 }]] },
+    "Supabase: Insert PENDING_UPLOAD Document": { "main": [[{ "node": "Respond: Single-File Session URI", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Storage" }]
+}

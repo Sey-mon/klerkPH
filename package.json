@@ -1,0 +1,33 @@
+{
+  "name": "klerk-ph",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KlerkPH — Philippine-Compliant Client Onboarding & Multimodal Document Intelligence Platform",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspace=@klerkph/contracts && npm run build --workspace=@klerkph/ai-worker && npm run build --workspace=@klerkph/portal",
+    "typecheck": "npm run typecheck --workspace=@klerkph/contracts && npm run typecheck --workspace=@klerkph/ai-worker && npm run typecheck --workspace=@klerkph/portal",
+    "test": "npm run test --workspace=@klerkph/contracts && npm run test --workspace=@klerkph/ai-worker",
+    "test:contracts": "npm run test --workspace=@klerkph/contracts",
+    "test:worker": "npm run test --workspace=@klerkph/ai-worker",
+    "lint:portal": "npm run lint --workspace=@klerkph/portal",
+    "dev:portal": "npm run dev --workspace=@klerkph/portal",
+    "dev:worker": "npm run dev --workspace=@klerkph/ai-worker",
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d --build",
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "infra:validate": "docker compose -f infra/docker-compose.yml config -q",
+    "workflows:validate": "node n8n/scripts/validate-workflows.mjs",
+    "workflows:import": "node n8n/scripts/import-workflows.mjs",
+    "workflows:export": "node n8n/scripts/export-sanitize.mjs",
+    "fixtures:generate": "node scripts/synthetic-fixtures/generate-fixtures.mjs",
+    "e2e:run": "node scripts/synthetic-fixtures/run-e2e-suite.mjs"
+  }
+}

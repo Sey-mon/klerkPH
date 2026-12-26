@@ -1,0 +1,121 @@
+{
+  "name": "WF-08 Pluggable Ops Notifier",
+  "nodes": [
+    {
+      "id": "wf08-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [220, 300],
+      "parameters": {}
+    },
+    {
+      "id": "wf08-format",
+      "name": "Format SPI-Free Alert Payload (Slack / Discord)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst channel = ($env.ALERT_CHANNEL || 'none').toLowerCase();\nconst severity = String(raw.severity || 'medium').toUpperCase();\nconst title = String(raw.title || 'KlerkPH Compliance Review Needed');\nconst summary = String(raw.summary || 'An onboarding document requires human review in KlerkPH Ops Console.').replace(/\\b\\d{3}-\\d{3}-(\\d{3})-(\\d{3,5})\\b/g, '***-***-$1-$2');\nconst link = `${$env.KLERKPH_PORTAL_BASE_URL || 'http://localhost:3000'}${raw.path || '/ops'}`;\nconst colorInt = severity === 'CRITICAL' ? 15158332 : (severity === 'HIGH' ? 15105570 : 2450411);\nreturn [{ json: {\n  channel,\n  severity,\n  title,\n  summary,\n  link,\n  slackPayload: { text: `[KlerkPH ${severity}] ${title}\\n${summary}\\nOpen Console: ${link}` },\n  discordPayload: { embeds: [{ title: `[KlerkPH ${severity}] ${title}`, description: summary, url: link, color: colorInt, timestamp: new Date().toISOString() }] }\n} }];"
+      }
+    },
+    {
+      "id": "wf08-switch",
+      "name": "Switch: ALERT_CHANNEL",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [740, 300],
+      "parameters": {
+        "rules": {
+          "values": [
+            { "outputKey": "slack", "conditions": { "string": [{ "value1": "={{ $json.channel }}", "value2": "slack" }] } },
+            { "outputKey": "discord", "conditions": { "string": [{ "value1": "={{ $json.channel }}", "value2": "discord" }] } }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf08-slack",
+      "name": "HTTP: Send Slack Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slackPayload) }}"
+      }
+    },
+    {
+      "id": "wf08-discord",
+      "name": "HTTP: Send Discord Embed Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1020, 340],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.discordPayload) }}"
+      }
+    },
+    {
+      "id": "wf08-if-critical",
+      "name": "IF: Critical Severity -> Gmail Fallback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [740, 500],
+      "parameters": {
+        "conditions": {
+          "string": [{ "value1": "={{ $json.severity }}", "value2": "CRITICAL" }]
+        }
+      }
+    },
+    {
+      "id": "wf08-gmail",
+      "name": "Gmail: Send Critical Ops Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1020, 500],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "KLERKPH_GMAIL_OAUTH2",
+          "name": "KlerkPH Gmail OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "sendTo": "={{ $env.OPS_FALLBACK_EMAIL }}",
+        "subject": "=[KlerkPH CRITICAL] {{ $json.title }}",
+        "emailType": "html",
+        "message": "=<p><strong>{{ $json.title }}</strong></p><p>{{ $json.summary }}</p><p><a href=\"{{ $json.link }}\">Open KlerkPH Ops Console</a></p>"
+      }
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": { "main": [[{ "node": "Format SPI-Free Alert Payload (Slack / Discord)", "type": "main", "index": 0 }]] },
+    "Format SPI-Free Alert Payload (Slack / Discord)": {
+      "main": [[
+        { "node": "Switch: ALERT_CHANNEL", "type": "main", "index": 0 },
+        { "node": "IF: Critical Severity -> Gmail Fallback?", "type": "main", "index": 0 }
+      ]]
+    },
+    "Switch: ALERT_CHANNEL": {
+      "main": [
+        [{ "node": "HTTP: Send Slack Webhook", "type": "main", "index": 0 }],
+        [{ "node": "HTTP: Send Discord Embed Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "IF: Critical Severity -> Gmail Fallback?": {
+      "main": [[{ "node": "Gmail: Send Critical Ops Alert", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Alerting" }]
+}

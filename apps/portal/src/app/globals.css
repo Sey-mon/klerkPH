@@ -1,0 +1,200 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   KlerkPH Design Tokens — Enterprise Precision (Light + Dark via color-scheme)
+   Follows modern-web-guidance `dark-mode-toggle`: `:root` defaults to
+   `light dark` and maps <meta name="color-scheme"> back into the cascade.
+   ============================================================================ */
+:root {
+  color-scheme: light dark;
+
+  --k-surface: light-dark(#f8fafc, #090d16);
+  --k-elevated: light-dark(#ffffff, #0f1624);
+  --k-muted: light-dark(#f1f5f9, #151e30);
+  --k-ink: light-dark(#0f172a, #f8fafc);
+  --k-subtle: light-dark(#475569, #94a3b8);
+  --k-border: light-dark(#e2e8f0, #1f2b42);
+  --k-brand: #2563eb;
+  --k-brand-hover: #1d4ed8;
+  --k-danger-bg: light-dark(#fef2f2, #2b1215);
+  --k-danger-border: light-dark(#dc2626, #f87171);
+  --k-success-border: light-dark(#16a34a, #4ade80);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+html,
+body {
+  background-color: var(--k-surface);
+  color: var(--k-ink);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Visible accessible focus indicator */
+:focus-visible {
+  outline: 2px solid var(--k-brand);
+  outline-offset: 2px;
+}
+
+/* ============================================================================
+   Native <dialog> Light-Dismiss Modal Styling (`light-dismiss-a-dialog`)
+   ============================================================================ */
+dialog.klerk-dialog {
+  background-color: var(--k-elevated);
+  color: var(--k-ink);
+  border: 1px solid var(--k-border);
+  border-radius: 0.75rem;
+  padding: 0;
+  max-width: min(36rem, calc(100vw - 2rem));
+  width: 100%;
+  box-shadow: 0 24px 48px -12px rgba(2, 6, 23, 0.35);
+}
+
+dialog.klerk-dialog::backdrop {
+  background-color: rgba(2, 6, 23, 0.58);
+  backdrop-filter: blur(4px);
+}
+
+/* ============================================================================
+   Post-Interaction Form Validation (`validate-input-after-interaction`)
+   Errors stay hidden until interaction/blur; hints sit above inputs.
+   ============================================================================ */
+.klerk-field-error {
+  display: none;
+  color: var(--k-danger-border);
+  font-size: 0.8125rem;
+  margin-top: 0.25rem;
+}
+
+.klerk-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--k-danger-border);
+  background-color: var(--k-danger-bg);
+}
+
+.klerk-input:is(:user-invalid, .user-invalid-fallback) + .klerk-field-error {
+  display: block;
+}
+
+.klerk-input:user-valid {
+  border-color: var(--k-success-border);
+}
+
+/* ============================================================================
+   Container-Query Responsive Table (`responsive-table`)
+   Sticky headers on wide containers; stacked card layout below 640px.
+   ============================================================================ */
+.klerk-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border: 1px solid var(--k-border);
+  border-radius: 0.75rem;
+  background-color: var(--k-elevated);
+}
+
+.klerk-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+}
+
+.klerk-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background-color: var(--k-muted);
+}
+
+.klerk-table th,
+.klerk-table td {
+  padding: 0.75rem 1rem;
+  text-align: left;
+  border-bottom: 1px solid var(--k-border);
+  vertical-align: middle;
+}
+
+.klerk-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background-color: var(--k-elevated);
+  font-weight: 600;
+}
+
+@container (width < 640px) {
+  .klerk-table,
+  .klerk-table thead,
+  .klerk-table tbody,
+  .klerk-table tr,
+  .klerk-table th,
+  .klerk-table td {
+    display: block;
+  }
+
+  .klerk-table thead {
+    display: none;
+  }
+
+  .klerk-table tbody tr {
+    border-bottom: 2px solid var(--k-border);
+    padding: 0.5rem 0;
+  }
+
+  .klerk-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background-color: var(--k-muted);
+    border-bottom: 1px solid var(--k-border);
+  }
+
+  .klerk-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    border-bottom: 1px dashed var(--k-border);
+  }
+
+  .klerk-table td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--k-subtle);
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

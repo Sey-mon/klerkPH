@@ -1,0 +1,183 @@
+{
+  "name": "WF-05 Multimodal Intelligence & PH Compliance Engine",
+  "nodes": [
+    {
+      "id": "wf05-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [200, 300],
+      "parameters": {}
+    },
+    {
+      "id": "wf05-sign",
+      "name": "Build HMAC Signed AI-Worker Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst ctx = $input.first().json;\nconst payload = {\n  caseId: ctx.caseId,\n  documentId: ctx.documentId,\n  docType: ctx.docType,\n  driveFileId: ctx.driveFileId,\n  driveAccessToken: ctx.driveAccessToken,\n  expectedMimeType: ctx.mimeType,\n  expectedSizeBytes: ctx.sizeBytes,\n  caseContext: ctx.caseContext\n};\nconst rawBody = JSON.stringify(payload);\nconst ts = String(Math.floor(Date.now() / 1000));\nconst sig = 'v1=' + crypto.createHmac('sha256', $env.KLERKPH_HMAC_SECRET).update(`${ts}.${rawBody}`).digest('hex');\nreturn [{ json: { payload, rawBody, ts, sig, correlationId: ctx.correlationId || crypto.randomUUID(), idempotencyKey: `ai:${ctx.documentId}` } }];"
+      }
+    },
+    {
+      "id": "wf05-call-worker",
+      "name": "HTTP: Call Streaming ai-worker Sidecar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.AI_WORKER_INTERNAL_URL || 'http://ai-worker:4001') + '/v1/analyze-document' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "content-type", "value": "application/json" },
+            { "name": "x-klerkph-timestamp", "value": "={{ $json.ts }}" },
+            { "name": "x-klerkph-signature", "value": "={{ $json.sig }}" },
+            { "name": "x-klerkph-correlation-id", "value": "={{ $json.correlationId }}" },
+            { "name": "x-klerkph-idempotency-key", "value": "={{ $json.idempotencyKey }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.rawBody }}"
+      }
+    },
+    {
+      "id": "wf05-save-extraction",
+      "name": "Supabase: Persist SPI-Masked Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/ai_extractions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ document_id: $('Build HMAC Signed AI-Worker Request').first().json.payload.documentId, case_id: $('Build HMAC Signed AI-Worker Request').first().json.payload.caseId, model_used: $json.modelUsed, prompt_version: $json.promptVersion, schema_version: $json.schemaVersion || '1.0.0-ph', extracted_payload: $json.extractedPayload, validation_flags: $json.compliance.flags, confidence_score: $json.extractedPayload.confidence_score, processing_ms: $json.processingMs, token_usage: $json.tokenUsage || {} }) }}"
+      }
+    },
+    {
+      "id": "wf05-update-doc",
+      "name": "Supabase: Update Document Status & RA 8792 SHA-256",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1240, 300],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/case_documents?id=eq.{{ $('Build HMAC Signed AI-Worker Request').first().json.payload.documentId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ sha256_hash: $('HTTP: Call Streaming ai-worker Sidecar').first().json.sha256Hash, status: $('HTTP: Call Streaming ai-worker Sidecar').first().json.compliance.autoApprovable ? 'APPROVED' : 'FLAGGED' }) }}"
+      }
+    },
+    {
+      "id": "wf05-if-kickoff",
+      "name": "IF: Kickoff Audio/Video Recording?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1500, 180],
+      "parameters": {
+        "conditions": {
+          "string": [{ "value1": "={{ $('Build HMAC Signed AI-Worker Request').first().json.payload.docType }}", "value2": "KICKOFF_MEDIA" }]
+        }
+      }
+    },
+    {
+      "id": "wf05-create-gdoc",
+      "name": "Google Docs: Create Kickoff Intelligence Brief",
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [1760, 120],
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DOCS_OAUTH2",
+          "name": "KlerkPH Google Docs OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "resource": "document",
+        "operation": "create",
+        "title": "={{ 'Kickoff_Intelligence_Brief_' + $('Build HMAC Signed AI-Worker Request').first().json.payload.caseContext.organizationLegalName }}"
+      }
+    },
+    {
+      "id": "wf05-if-hitl",
+      "name": "IF: Compliance Flags Require HITL Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1500, 420],
+      "parameters": {
+        "conditions": {
+          "boolean": [{ "value1": "={{ $('HTTP: Call Streaming ai-worker Sidecar').first().json.compliance.requiresHitl }}", "value2": true }]
+        }
+      }
+    },
+    {
+      "id": "wf05-call-wf06",
+      "name": "Execute Sub-Workflow: WF-06 HITL Coordinator",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1760, 360],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-06 HITL Approval & Revision Coordinator" }
+      }
+    },
+    {
+      "id": "wf05-call-wf07",
+      "name": "Execute Sub-Workflow: WF-07 Zero-SPI Sheets Sync",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1760, 520],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-07 Zero-SPI Google Sheets Ops Projection" }
+      }
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": { "main": [[{ "node": "Build HMAC Signed AI-Worker Request", "type": "main", "index": 0 }]] },
+    "Build HMAC Signed AI-Worker Request": { "main": [[{ "node": "HTTP: Call Streaming ai-worker Sidecar", "type": "main", "index": 0 }]] },
+    "HTTP: Call Streaming ai-worker Sidecar": { "main": [[{ "node": "Supabase: Persist SPI-Masked Extraction", "type": "main", "index": 0 }]] },
+    "Supabase: Persist SPI-Masked Extraction": { "main": [[{ "node": "Supabase: Update Document Status & RA 8792 SHA-256", "type": "main", "index": 0 }]] },
+    "Supabase: Update Document Status & RA 8792 SHA-256": {
+      "main": [[
+        { "node": "IF: Kickoff Audio/Video Recording?", "type": "main", "index": 0 },
+        { "node": "IF: Compliance Flags Require HITL Review?", "type": "main", "index": 0 }
+      ]]
+    },
+    "IF: Kickoff Audio/Video Recording?": { "main": [[{ "node": "Google Docs: Create Kickoff Intelligence Brief", "type": "main", "index": 0 }]] },
+    "IF: Compliance Flags Require HITL Review?": {
+      "main": [
+        [{ "node": "Execute Sub-Workflow: WF-06 HITL Coordinator", "type": "main", "index": 0 }],
+        [{ "node": "Execute Sub-Workflow: WF-07 Zero-SPI Sheets Sync", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Gemini-AI" }]
+}

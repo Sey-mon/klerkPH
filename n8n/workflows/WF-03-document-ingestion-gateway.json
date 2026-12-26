@@ -1,0 +1,167 @@
+{
+  "name": "WF-03 Unified Document Ingestion Gateway",
+  "nodes": [
+    {
+      "id": "wf03-webhook",
+      "name": "Webhook: Document Ingest Complete",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/documents/ingest-complete",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wf03-hmac",
+      "name": "Verify HMAC & Standardize Target Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = Object.fromEntries(Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {});\nconst ts = Number(headers['x-klerkph-timestamp']);\nconst sig = headers['x-klerkph-signature'] || '';\nconst secret = $env.KLERKPH_HMAC_SECRET || '';\nif (!secret || !Number.isInteger(ts) || Math.abs(Math.floor(Date.now()/1000) - ts) > 300) {\n  throw new Error('Unauthorized HMAC timestamp');\n}\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Unauthorized HMAC signature');\n}\nconst body = item.json.body || JSON.parse(rawBody);\nreturn [{ json: { ...body, correlationId: headers['x-klerkph-correlation-id'] || crypto.randomUUID() } }];"
+      }
+    },
+    {
+      "id": "wf03-fetch-doc",
+      "name": "Supabase: Load Document & Case Vault",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/case_documents?id=eq.{{ $json.documentId }}&select=*,onboarding_cases(id,status,drive_folders,expected_budget_centavos,currency,organizations(legal_name,entity_type,vat_status,is_export_client))",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf03-move-drive",
+      "name": "Drive: Route & Standardize Filename (Isolate SPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_DRIVE_OAUTH2",
+          "name": "KlerkPH Google Drive OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://www.googleapis.com/drive/v3/files/' + $('Verify HMAC & Standardize Target Folder').first().json.driveFileId + '?addParents=' + (($json[0].doc_type === 'BIR_2303_COR' || $json[0].doc_type === 'SEC_DTI_KYB') ? $json[0].onboarding_cases.drive_folders.CONFIDENTIAL_BIR_SPI : ($json[0].doc_type === 'KICKOFF_MEDIA' ? $json[0].onboarding_cases.drive_folders.KICKOFF_RECORDINGS : ($json[0].doc_type.startsWith('BRAND_') ? $json[0].onboarding_cases.drive_folders.BRAND_CREATIVE : $json[0].onboarding_cases.drive_folders.LEGAL_CONTRACTS))) + '&removeParents=' + $json[0].onboarding_cases.drive_folders.UPLOAD_DROPZONE + '&fields=id,name,webViewLink,size' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: new Date().toISOString().slice(0,10) + '_' + $json[0].doc_type + '_v' + $json[0].version_number + '_' + $json[0].original_filename.replace(/[^a-zA-Z0-9._-]+/g, '_') }) }}"
+      }
+    },
+    {
+      "id": "wf03-consent-gate",
+      "name": "Supabase RPC: Check Active RA 10173 AI Consent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1220, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/rpc/has_active_ai_consent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_case_id: $('Verify HMAC & Standardize Target Folder').first().json.caseId }) }}"
+      }
+    },
+    {
+      "id": "wf03-if-ai",
+      "name": "IF: AI Multimodal Consent Granted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1460, 300],
+      "parameters": {
+        "conditions": {
+          "boolean": [{ "value1": "={{ Boolean($json) }}", "value2": true }]
+        }
+      }
+    },
+    {
+      "id": "wf03-trigger-wf05",
+      "name": "Execute Sub-Workflow: WF-05 Multimodal Intelligence",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1720, 200],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-05 Multimodal Intelligence & PH Compliance Engine" },
+        "options": { "waitForSubWorkflow": false }
+      }
+    },
+    {
+      "id": "wf03-opt-out-hitl",
+      "name": "Supabase: Route Opt-Out to Manual HITL Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 420],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/hitl_reviews",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ case_id: $('Verify HMAC & Standardize Target Folder').first().json.caseId, document_id: $('Verify HMAC & Standardize Target Folder').first().json.documentId, reason_codes: ['AI_CONSENT_OPT_OUT'], severity: 'medium', status: 'OPEN', decision_notes: 'Client withheld or withdrew AI processing consent under NPC Circular No. 2023-04. Manual review required.' }) }}"
+      }
+    },
+    {
+      "id": "wf03-respond",
+      "name": "Respond: Ingestion Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1980, 300],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, status: 'ACCEPTED', correlationId: $('Verify HMAC & Standardize Target Folder').first().json.correlationId }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Document Ingest Complete": { "main": [[{ "node": "Verify HMAC & Standardize Target Folder", "type": "main", "index": 0 }]] },
+    "Verify HMAC & Standardize Target Folder": { "main": [[{ "node": "Supabase: Load Document & Case Vault", "type": "main", "index": 0 }]] },
+    "Supabase: Load Document & Case Vault": { "main": [[{ "node": "Drive: Route & Standardize Filename (Isolate SPI)", "type": "main", "index": 0 }]] },
+    "Drive: Route & Standardize Filename (Isolate SPI)": { "main": [[{ "node": "Supabase RPC: Check Active RA 10173 AI Consent", "type": "main", "index": 0 }]] },
+    "Supabase RPC: Check Active RA 10173 AI Consent": { "main": [[{ "node": "IF: AI Multimodal Consent Granted?", "type": "main", "index": 0 }]] },
+    "IF: AI Multimodal Consent Granted?": {
+      "main": [
+        [{ "node": "Execute Sub-Workflow: WF-05 Multimodal Intelligence", "type": "main", "index": 0 }],
+        [{ "node": "Supabase: Route Opt-Out to Manual HITL Review", "type": "main", "index": 0 }]
+      ]
+    },
+    "Execute Sub-Workflow: WF-05 Multimodal Intelligence": { "main": [[{ "node": "Respond: Ingestion Accepted", "type": "main", "index": 0 }]] },
+    "Supabase: Route Opt-Out to Manual HITL Review": { "main": [[{ "node": "Respond: Ingestion Accepted", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Ingestion" }]
+}

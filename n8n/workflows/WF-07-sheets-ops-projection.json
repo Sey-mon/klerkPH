@@ -1,0 +1,75 @@
+{
+  "name": "WF-07 Zero-SPI Google Sheets Ops Projection",
+  "nodes": [
+    {
+      "id": "wf07-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [220, 300],
+      "parameters": {}
+    },
+    {
+      "id": "wf07-fetch-cases",
+      "name": "Supabase: Read Active Pipeline (Zero SPI Fields)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/onboarding_cases?select=id,status,completeness_score,expected_budget_centavos,currency,drive_root_folder_id,kickoff_doc_url,updated_at,organizations(client_code,legal_name,entity_type,vat_status)&order=updated_at.desc&limit=200",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf07-format-rows",
+      "name": "Project Zero-SPI Rows (PHT / PHP Formatted)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [740, 300],
+      "parameters": {
+        "jsCode": "const rows = Array.isArray($input.first().json) ? $input.first().json : $input.all().map((i) => i.json);\nreturn rows.map((c) => ({\n  json: {\n    case_id: c.id,\n    client_code: c.organizations?.client_code || 'N/A',\n    company: c.organizations?.legal_name || 'Unknown',\n    entity_type: c.organizations?.entity_type || 'domestic_corporation',\n    vat_status: c.organizations?.vat_status || 'vat',\n    status: c.status,\n    completeness_pct: c.completeness_score,\n    expected_budget: Number((c.expected_budget_centavos || 0) / 100),\n    currency: c.currency || 'PHP',\n    drive_vault_url: c.drive_root_folder_id ? `https://drive.google.com/drive/folders/${c.drive_root_folder_id}` : '',\n    kickoff_doc_url: c.kickoff_doc_url || '',\n    updated_at_pht: new Date(c.updated_at || Date.now()).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })\n  }\n}));"
+      }
+    },
+    {
+      "id": "wf07-sheets-upsert",
+      "name": "Google Sheets: Upsert 01_Active_Pipeline",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1020, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "KLERKPH_GOOGLE_SHEETS_OAUTH2",
+          "name": "KlerkPH Google Sheets OAuth2 (Production)"
+        }
+      },
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": { "__rl": true, "mode": "id", "value": "={{ $env.GOOGLE_SHEETS_OPS_ID }}" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "01_Active_Pipeline" },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": ["case_id"]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": { "main": [[{ "node": "Supabase: Read Active Pipeline (Zero SPI Fields)", "type": "main", "index": 0 }]] },
+    "Supabase: Read Active Pipeline (Zero SPI Fields)": { "main": [[{ "node": "Project Zero-SPI Rows (PHT / PHP Formatted)", "type": "main", "index": 0 }]] },
+    "Project Zero-SPI Rows (PHT / PHP Formatted)": { "main": [[{ "node": "Google Sheets: Upsert 01_Active_Pipeline", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "errorWorkflow": "WF-09 Global Error Handler & DLQ Replay"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Sheets" }]
+}

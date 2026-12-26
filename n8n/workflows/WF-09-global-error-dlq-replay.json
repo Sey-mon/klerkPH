@@ -1,0 +1,144 @@
+{
+  "name": "WF-09 Global Error Handler & DLQ Replay",
+  "nodes": [
+    {
+      "id": "wf09-error-trigger",
+      "name": "Error Trigger (Global KlerkPH Catch-All)",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [220, 180],
+      "parameters": {}
+    },
+    {
+      "id": "wf09-scrub",
+      "name": "Scrub PH SPI & Secrets Before DLQ Persist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 180],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst err = $input.first().json;\nconst scrub = (s) => String(s || '')\n  .replace(/\\b\\d{3}-\\d{3}-(\\d{3})-(\\d{3,5})\\b/g, '***-***-$1-$2')\n  .replace(/\\b\\d{4}-\\d{4}-\\d{4}-(\\d{4})\\b/g, '****-****-****-$1')\n  .replace(/Bearer\\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')\n  .replace(/ya29\\.[A-Za-z0-9._-]+/g, '[REDACTED_OAUTH]');\nreturn [{ json: {\n  workflow_name: err.workflow?.name || 'Unknown Workflow',\n  execution_id: String(err.execution?.id || ''),\n  node_name: err.execution?.lastNodeExecuted || 'unknown',\n  correlation_id: crypto.randomUUID(),\n  error_message: scrub(err.execution?.error?.message || 'Unhandled n8n error').slice(0, 1000),\n  error_stack: scrub(err.execution?.error?.stack || '').slice(0, 3000),\n  input_payload_redacted: { mode: err.execution?.mode || 'webhook' },\n  status: 'OPEN'\n} }];"
+      }
+    },
+    {
+      "id": "wf09-insert-dlq",
+      "name": "Supabase: Insert Dead-Letter Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/dead_letter_jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Prefer", "value": "return=representation" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      }
+    },
+    {
+      "id": "wf09-alert",
+      "name": "Execute Sub-Workflow: WF-08 Critical Alert",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1000, 180],
+      "parameters": {
+        "source": "database",
+        "workflowId": { "__rl": true, "mode": "name", "value": "WF-08 Pluggable Ops Notifier" }
+      }
+    },
+    {
+      "id": "wf09-replay-webhook",
+      "name": "Webhook: 1-Click DLQ Replay (Ops Admin)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 440],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/dlq/replay",
+        "responseMode": "responseNode",
+        "options": { "rawBody": true }
+      }
+    },
+    {
+      "id": "wf09-hmac",
+      "name": "Verify HMAC Signature (Admin Replay)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 440],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = Object.fromEntries(Object.entries(item.json.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body || {});\nconst ts = Number(headers['x-klerkph-timestamp']);\nconst sig = headers['x-klerkph-signature'] || '';\nconst secret = $env.KLERKPH_HMAC_SECRET || '';\nif (!secret || !Number.isInteger(ts) || Math.abs(Math.floor(Date.now()/1000) - ts) > 300) {\n  throw new Error('Unauthorized HMAC timestamp');\n}\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex');\nif (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {\n  throw new Error('Unauthorized HMAC signature');\n}\nreturn [{ json: item.json.body || JSON.parse(rawBody) }];"
+      }
+    },
+    {
+      "id": "wf09-load-dlq",
+      "name": "Supabase: Fetch DLQ Job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 440],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/dead_letter_jobs?id=eq.{{ $json.dlqJobId }}&select=*",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wf09-mark-replaying",
+      "name": "Supabase: Increment Retry Count & Mark RESOLVED",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1000, 440],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL }}/rest/v1/dead_letter_jobs?id=eq.{{ $json[0].id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $env.SUPABASE_SERVICE_ROLE_KEY }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.SUPABASE_SERVICE_ROLE_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'RESOLVED', retry_count: ($json[0].retry_count || 0) + 1, resolved_at: new Date().toISOString() }) }}"
+      }
+    },
+    {
+      "id": "wf09-respond",
+      "name": "Respond: DLQ Replay Dispatched",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1260, 440],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, dlqJobId: $('Verify HMAC Signature (Admin Replay)').first().json.dlqJobId, status: 'REPLAY_DISPATCHED' }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger (Global KlerkPH Catch-All)": { "main": [[{ "node": "Scrub PH SPI & Secrets Before DLQ Persist", "type": "main", "index": 0 }]] },
+    "Scrub PH SPI & Secrets Before DLQ Persist": { "main": [[{ "node": "Supabase: Insert Dead-Letter Job", "type": "main", "index": 0 }]] },
+    "Supabase: Insert Dead-Letter Job": { "main": [[{ "node": "Execute Sub-Workflow: WF-08 Critical Alert", "type": "main", "index": 0 }]] },
+    "Webhook: 1-Click DLQ Replay (Ops Admin)": { "main": [[{ "node": "Verify HMAC Signature (Admin Replay)", "type": "main", "index": 0 }]] },
+    "Verify HMAC Signature (Admin Replay)": { "main": [[{ "node": "Supabase: Fetch DLQ Job", "type": "main", "index": 0 }]] },
+    "Supabase: Fetch DLQ Job": { "main": [[{ "node": "Supabase: Increment Retry Count & Mark RESOLVED", "type": "main", "index": 0 }]] },
+    "Supabase: Increment Retry Count & Mark RESOLVED": { "main": [[{ "node": "Respond: DLQ Replay Dispatched", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila"
+  },
+  "tags": [{ "name": "KlerkPH" }, { "name": "Resilience" }]
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="KlerkPH Mark">
+  <!-- Left intake chevron plane -->
+  <path d="M22.5 11L9 24.5L25.5 41L19.5 47L3 30.5L22.5 11Z" fill="currentColor" opacity="0.001"/>
+  <polygon points="24,10 17,17 24,24 12,36 26,50 36,50 22,36 34,24 20,10" fill="currentColor"/>
+  <!-- Right verified checkmark plane -->
+  <polygon points="28,10 38,10 49,21 37,33 32,28 39,21 28,10" fill="currentColor"/>
+  <polygon points="54,18 54,30 37,47 25,35 32,28 37,33 54,16" fill="#2563EB"/>
+</svg>
