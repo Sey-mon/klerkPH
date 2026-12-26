@@ -1,0 +1,76 @@
+# ==============================================================================
+# KlerkPH — Zero-Leak Enterprise .gitignore
+# Protects Philippine SPI, Google OAuth secrets, Gemini API keys, Supabase keys,
+# n8n raw exports, and large synthetic test media from ever entering Git.
+# ==============================================================================
+
+# --- Secrets & Environment Files (NEVER COMMIT) ---
+.env
+.env.*
+!.env.example
+!.env.template
+infra/.env
+infra/.env.*
+!infra/.env.example
+apps/portal/.env*
+!apps/portal/.env.example
+services/ai-worker/.env*
+!services/ai-worker/.env.example
+
+# --- Google Cloud OAuth / Service Credentials & Private Keys ---
+client_secret*.json
+*credentials*.json
+google-oauth-*.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.crt
+infra/cloudflared/*.json
+infra/cloudflared/*.pem
+infra/cloudflared/cert.pem
+
+# --- n8n Raw Exports & Local Runtime State ---
+# Only credential-sanitized workflows in n8n/workflows/ are tracked.
+n8n/raw-exports/
+.n8n/
+infra/data/
+infra/pgdata/
+infra/redisdata/
+
+# --- Synthetic Test Outputs & Local Spool Files ---
+# Generator scripts are versioned; generated PDFs/WAVs/MP4s/ZIPs stay local.
+scripts/synthetic-fixtures/output/
+*.tmp
+*.temp
+/tmp/
+
+# --- Node / Next.js / TypeScript / Test Artifacts ---
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.turbo/
+.swc/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.log
+
+# --- Supabase Local CLI State ---
+supabase/.temp/
+supabase/.branches/
+
+# --- OS & IDE Files ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
